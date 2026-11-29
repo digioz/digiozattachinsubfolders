@@ -1,87 +1,82 @@
 # Attachment Subfolder Storage Extension
 
-This phpBB extension automatically organizes attachment files into subfolders based on the MD5 hash of their physical filename.
+This phpBB extension stores attachment files in subfolders of the upload directory instead of one huge flat folder.
+Two layouts are supported:
+
+| Mode | Layout | Example |
+|---|---|---|
+| `hash` (default) | first 4 characters of the MD5 of the physical filename | `files/3f/a2/2_0123abcd...` |
+| `date` | the attachment's upload date, using a PHP `date()` format | `files/2015/January/5/2_0123abcd...` |
+
+The default date format `Y/F/j` (year / full English month name / day without leading zero) is the layout written by the
+phpBB 3.0 "Attachment storage MOD", so a board upgraded from 3.0 with that MOD keeps its existing folders.
 
 ## Features
 
-- Automatically moves uploaded attachments into a two-level subfolder structure
-- Subfolder structure: `upload_folder/XX/YY/filename` where XX and YY are the first 4 characters of the MD5 hash
-- Handles downloads automatically by looking for files in the correct subfolder
-- Includes migration to move existing attachments when the extension is enabled
+- New uploads are moved into their subfolder when the post or private message is submitted (thumbnail included)
+- The subfolder path is stored in `physical_filename`, so downloads and thumbnails are served from the right place
+- Downloads of rows that still hold a bare filename are resolved (upload root, date folder ±1 day, hash folder, or another
+  row pointing at the same file, e.g. from "copy topic") and the row is corrected on the fly
+- Deleting attachments also deletes files and thumbnails stored in subfolders and keeps the board's file statistics right
+- Console command to move/index all existing attachments in batches
 - Compatible with phpBB 3.3.15+
 
 ## Installation
 
 1. Copy the extension files to `ext/digioz/attachsubfolder/`
-2. Go to ACP > Customise > Manage extensions
-3. Enable "Attachment Subfolder Storage"
-4. The extension will automatically migrate existing attachments to subfolders
+2. Go to ACP > Customise > Manage extensions and enable "Attachment Subfolder Storage"
+3. Choose the mode (default `hash`). For date folders:
+   ```
+   php bin/phpbbcli.php config:set attachsubfolder_mode date
+   php bin/phpbbcli.php config:set attachsubfolder_date_format "Y/F/j"     # optional; e.g. "Y/m/d" for 2015/01/05
+   ```
+4. Move/index existing attachments with the console command below (dry run first)
 
-## How it works
+Enabling the extension does not move any files. Moving hundreds of thousands of files does not fit in the web request that
+enables an extension, so this is done by the console command.
 
-When a post with attachments is submitted, the extension:
-1. Calculates the MD5 hash of each attachment's physical filename
-2. Creates a subfolder structure using the first 4 characters of the hash (XX/YY)
-3. Moves the attachment file from the upload root to the subfolder
+## Console command: `attachsubfolder:move`
 
-When downloading an attachment, the extension:
-1. Checks if the file exists in the subfolder structure
-2. If found, updates the file path to include the subfolder
-3. Allows normal download to proceed
-
-## Console Commands
-
-### attachsubfolder:move
-
-Bulk migrate existing attachments from the upload root directory to organized subfolders.
-
-#### Prerequisites
-- Extension must be installed and enabled via ACP
-- Command line access to your phpBB installation directory
-- PHP CLI available
-
-#### Usage
 ```
-# Navigate to your phpBB root directory
 cd /path/to/phpbb
-
-# Run the migration command
-php bin/phpbbcli.php attachsubfolder:move
+php bin/phpbbcli.php attachsubfolder:move --dry-run      # report only
+php bin/phpbbcli.php attachsubfolder:move                # apply
+php bin/phpbbcli.php attachsubfolder:move --scan         # also search the whole upload directory for files not found
 ```
 
-#### What it does
-- Scans the upload directory for attachment files (pattern: `\d+_[a-f0-9]{32}`)
-- Skips directories, `.htaccess`, `index.htm`, and thumbnail files
-- For each file:
-  - Calculates MD5 hash of the filename
-  - Creates subfolder structure: `XX/YY/` (first 4 chars of MD5)
-  - Moves file to the subfolder
-  - Moves corresponding thumbnail if it exists
-- Provides progress output and completion summary
+Options: `--dry-run`, `--scan`, `--batch=<rows>` (default 1000), `-v` (one line per file).
 
-#### Example Output
-```
-Moving Attachments to Subfolders
-================================
+For every posted/sent attachment (`is_orphan = 0`) whose `physical_filename` has no folder yet:
 
-Processing: 12345_abcdef1234567890abcdef1234567890
-  ✓ Moved to subfolder
+| Where the file is | Action |
+|---|---|
+| Upload root | Moved (with `thumb_` file) into the subfolder for the current mode; `physical_filename` updated |
+| Date folder for its `filetime` (or ±1 day) or its hash folder | `physical_filename` updated to that path; nothing moved |
+| Anywhere else below the upload directory | Found and recorded only with `--scan` (one directory walk) |
+| Nowhere | Counted as "not found" and listed in `store/attachsubfolder_unresolved.txt` |
 
-Processing: 67890_fedcba0987654321fedcba0987654321
-  ✓ Moved to subfolder
+Pending uploads (orphans) are never touched, so posts being written while the command runs are not affected. The command is safe
+to re-run: rows that already contain a folder are skipped. For a large board, run it in `screen`/`tmux` and give PHP enough memory
+(`php -d memory_limit=1024M bin/phpbbcli.php ...`).
 
-[OK] Completed: 25 files moved, 0 errors
-```
+## Known limitations
 
-#### Important Notes
-- **Database Update**: The console command only moves files but doesn't update database `physical_filename` values. The extension handles this via event listeners during downloads.
-- **Safe to Re-run**: The command checks if files already exist in target locations and won't overwrite.
-- **Backup First**: Always backup your attachments directory before running bulk operations.
+- phpBB core reads image dimensions for ACP > Attachment settings > "Image link dimensions" from the upload root. If that
+  setting is non-zero, images stored in subfolders are shown as download links instead of inline. Set it to 0 x 0.
+- The core `thumbnail:generate` / `thumbnail:delete` console commands assume files in the upload root.
+
+## Upgrading from 1.0.0
+
+- The `attachsubfolder_mode` (`hash`) and `attachsubfolder_date_format` settings are added by a migration; hash mode behaves as before.
+- 1.0.0 moved existing files into hash folders when enabled without updating `physical_filename`. Run
+  `attachsubfolder:move` once: it finds those files in their hash folders and records the paths.
+- Fixed: submitting a post moved other users' pending uploads out of the upload root (their attachments were then dropped);
+  private message attachments (`topic_id = 0`) could be re-linked to forum posts; subfolder files were not deleted.
 
 ## Compatibility
 
 - phpBB 3.3.15+
-- PHP 8.1+
+- PHP 7.1+
 
 ## License
 
