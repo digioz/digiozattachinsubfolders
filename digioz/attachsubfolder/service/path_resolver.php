@@ -178,6 +178,37 @@ class path_resolver
     }
 
     /**
+     * Move a thumbnail left in the upload root next to its file at $path (a subfolder path). Call before
+     * recording $path in the database so thumbnail requests keep resolving.
+     *
+     * @return bool True if no root thumbnail is left behind, false on a differing duplicate or failed move
+     */
+    public function adopt_thumbnail($path)
+    {
+        $upload_dir = $this->get_upload_dir();
+        $basename = basename($path);
+        $root_thumb = $upload_dir . 'thumb_' . $basename;
+
+        if (strpos($path, '/') === false || !is_file($root_thumb))
+        {
+            return true;
+        }
+
+        $target = $upload_dir . dirname($path) . '/thumb_' . $basename;
+        if (file_exists($target))
+        {
+            if (!$this->files_identical($root_thumb, $target))
+            {
+                return false;
+            }
+            @unlink($root_thumb);
+            return true;
+        }
+
+        return @rename($root_thumb, $target);
+    }
+
+    /**
      * Byte-for-byte content comparison (size first, then SHA-256).
      */
     protected function files_identical($a, $b)

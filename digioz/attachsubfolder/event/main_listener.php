@@ -24,6 +24,7 @@ class main_listener implements EventSubscriberInterface
             'core.submit_post_end' => 'on_submit_post_end',
             'core.submit_pm_after' => 'on_submit_pm_after',
             'core.download_file_send_to_browser_before' => 'on_download_file_send_to_browser_before',
+            'core.delete_attachments_before' => 'on_delete_attachments_before',
             'core.delete_attachments_from_filesystem_after' => 'on_delete_attachments_from_filesystem_after',
         ];
     }
@@ -76,17 +77,25 @@ class main_listener implements EventSubscriberInterface
             }
 
             if ($found !== null && $found !== $physical) {
-                $this->db->sql_query('UPDATE ' . ATTACHMENTS_TABLE . "
-                    SET physical_filename = '" . $this->db->sql_escape($found) . "'
-                    WHERE attach_id = " . $attach_id);
+                // Persist only once the thumbnail sits beside the file; otherwise serve this request from $found
+                if ($this->resolver->adopt_thumbnail($found)) {
+                    $this->db->sql_query('UPDATE ' . ATTACHMENTS_TABLE . "
+                        SET physical_filename = '" . $this->db->sql_escape($found) . "'
+                        WHERE attach_id = " . $attach_id);
+                }
                 $physical = $found;
             }
         }
 
         if (strpos($physical, '/') !== false) {
             if (!empty($event['thumbnail'])) {
-                $parts = pathinfo($physical);
-                $physical = $parts['dirname'] . '/thumb_' . $parts['basename'];
+                $thumb = dirname($physical) . '/thumb_' . basename($physical);
+                $upload_dir = $this->resolver->get_upload_dir();
+                if (!is_file($upload_dir . $thumb) && is_file($upload_dir . 'thumb_' . basename($physical))) {
+                    // Thumbnail is still in the upload root: let phpBB serve it from there
+                    return;
+                }
+                $physical = $thumb;
                 $event['thumbnail'] = false;
             }
 
@@ -94,6 +103,60 @@ class main_listener implements EventSubscriberInterface
             $attachment['physical_filename'] = $physical;
             $event['attachment'] = $attachment;
         }
+    }
+
+    /**
+     * The rows still exist here. Rewrite bare names that are not in the upload root (legacy rows or copied-topic
+     * rows not yet indexed) to their subfolder path, so the filesystem cleanup below can remove them.
+     */
+    public function on_delete_attachments_before($event)
+    {
+        $physical = $event['physical'];
+        if (empty($physical) || !is_array($physical)) {
+            return;
+        }
+
+        $upload_dir = $this->resolver->get_upload_dir();
+        $bare = [];
+        foreach ($physical as $file) {
+            $name = $file['filename'] ?? '';
+            if ($name !== '' && strpos($name, '/') === false && !is_file($upload_dir . $name)) {
+                $bare[$name] = true;
+            }
+        }
+
+        if (!$bare) {
+            return;
+        }
+
+        $sql = 'SELECT physical_filename, MAX(filetime) AS filetime
+            FROM ' . ATTACHMENTS_TABLE . '
+            WHERE ' . $this->db->sql_in_set('physical_filename', array_keys($bare)) . '
+            GROUP BY physical_filename';
+        $result = $this->db->sql_query($sql);
+        $resolved = [];
+        while ($row = $this->db->sql_fetchrow($result)) {
+            $name = $row['physical_filename'];
+            $found = $this->resolver->find_existing($name, $row['filetime']);
+            if ($found === null) {
+                $found = $this->resolver->find_path_by_basename($name);
+            }
+            if ($found !== null && $found !== $name) {
+                $resolved[$name] = $found;
+            }
+        }
+        $this->db->sql_freeresult($result);
+
+        if (!$resolved) {
+            return;
+        }
+
+        foreach ($physical as $i => $file) {
+            if (isset($resolved[$file['filename']])) {
+                $physical[$i]['filename'] = $resolved[$file['filename']];
+            }
+        }
+        $event['physical'] = $physical;
     }
 
     /**

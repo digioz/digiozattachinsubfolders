@@ -100,6 +100,11 @@ class move_attachments extends command
                 } else if ($found !== null) {
                     // Already in a subfolder (e.g. legacy date folder): record the path
                     if (!$dry_run) {
+                        if (!$this->resolver->adopt_thumbnail($found)) {
+                            $stats['errors']++;
+                            $io->writeln("<error>Could not move thumb_$name next to $found</error>");
+                            continue;
+                        }
                         $this->resolver->update_physical_filename($name, $found);
                     }
                     $stats['indexed']++;
@@ -117,7 +122,7 @@ class move_attachments extends command
 
         if ($unresolved && $input->getOption('scan')) {
             $io->section('Scanning ' . $this->resolver->get_upload_dir() . ' for ' . count($unresolved) . ' unresolved files');
-            $stats['scanned'] = $this->scan($unresolved, $dry_run, $verbose, $io);
+            $stats['scanned'] = $this->scan($unresolved, $stats, $dry_run, $verbose, $io);
         }
 
         if ($unresolved) {
@@ -137,7 +142,7 @@ class move_attachments extends command
     /**
      * Walk the upload directory once and record the path of every unresolved file found in a subfolder.
      */
-    private function scan(array &$unresolved, $dry_run, $verbose, SymfonyStyle $io)
+    private function scan(array &$unresolved, array &$stats, $dry_run, $verbose, SymfonyStyle $io)
     {
         $upload_dir = $this->resolver->get_upload_dir();
         $found = 0;
@@ -158,14 +163,23 @@ class move_attachments extends command
                 continue;
             }
 
+            unset($unresolved[$name]);
+
             if (!$dry_run) {
+                if (!$this->resolver->adopt_thumbnail($relative)) {
+                    $stats['errors']++;
+                    $io->writeln("<error>Could not move thumb_$name next to $relative</error>");
+                    if (!$unresolved) {
+                        break;
+                    }
+                    continue;
+                }
                 $this->resolver->update_physical_filename($name, $relative);
             }
             if ($verbose) {
                 $io->writeln("found   $name -> $relative");
             }
 
-            unset($unresolved[$name]);
             $found++;
 
             if (!$unresolved) {
