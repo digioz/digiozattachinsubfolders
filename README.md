@@ -30,6 +30,7 @@ phpBB 3.0 "Attachment storage MOD", so a board upgraded from 3.0 with that MOD k
    php bin/phpbbcli.php config:set attachsubfolder_mode date
    php bin/phpbbcli.php config:set attachsubfolder_date_format "Y/F/j"     # optional; e.g. "Y/m/d" for 2015/01/05
    ```
+   A format that yields an unsafe path (empty, absolute, containing `:`, `.` or `..` segments) falls back to `Y/F/j`.
 4. Move/index existing attachments with the console command below (dry run first)
 
 Enabling the extension does not move any files. Moving hundreds of thousands of files does not fit in the web request that

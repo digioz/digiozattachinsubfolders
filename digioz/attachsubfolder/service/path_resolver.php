@@ -131,32 +131,66 @@ class path_resolver
             return null;
         }
 
-        if (file_exists($target_dir . $basename))
-        {
-            // Same file already in place (e.g. re-copied into the root by a later sync): drop the root duplicate
-            if (filesize($target_dir . $basename) !== filesize($source) || !@unlink($source))
-            {
-                return null;
-            }
-        }
-        else if (!@rename($source, $target_dir . $basename))
+        $target = $target_dir . $basename;
+        $thumb_source = $upload_dir . 'thumb_' . $basename;
+        $thumb_target = $target_dir . 'thumb_' . $basename;
+        $has_thumb = is_file($thumb_source);
+
+        // Resolve conflicts before touching anything: a differing file already at the destination is left alone
+        $main_exists = file_exists($target);
+        if ($main_exists && !$this->files_identical($source, $target))
         {
             return null;
         }
 
-        if (is_file($upload_dir . 'thumb_' . $basename))
+        $thumb_exists = $has_thumb && file_exists($thumb_target);
+        if ($thumb_exists && !$this->files_identical($thumb_source, $thumb_target))
         {
-            if (!file_exists($target_dir . 'thumb_' . $basename))
+            return null;
+        }
+
+        if (!$main_exists && !@rename($source, $target))
+        {
+            return null;
+        }
+
+        if ($has_thumb && !$thumb_exists && !@rename($thumb_source, $thumb_target))
+        {
+            // Keep file and thumbnail together: undo the main move so the row keeps pointing at the root
+            if (!$main_exists)
             {
-                @rename($upload_dir . 'thumb_' . $basename, $target_dir . 'thumb_' . $basename);
+                @rename($target, $source);
             }
-            else if (filesize($target_dir . 'thumb_' . $basename) === filesize($upload_dir . 'thumb_' . $basename))
-            {
-                @unlink($upload_dir . 'thumb_' . $basename);
-            }
+            return null;
+        }
+
+        // Same content already in place (e.g. re-copied into the root by a later sync): drop the root duplicates
+        if ($main_exists)
+        {
+            @unlink($source);
+        }
+        if ($thumb_exists)
+        {
+            @unlink($thumb_source);
         }
 
         return $subfolder . $basename;
+    }
+
+    /**
+     * Byte-for-byte content comparison (size first, then SHA-256).
+     */
+    protected function files_identical($a, $b)
+    {
+        if (!is_file($a) || !is_file($b) || filesize($a) !== filesize($b))
+        {
+            return false;
+        }
+
+        $hash_a = @hash_file('sha256', $a);
+        $hash_b = @hash_file('sha256', $b);
+
+        return $hash_a !== false && $hash_b !== false && hash_equals($hash_a, $hash_b);
     }
 
     /**
@@ -192,7 +226,37 @@ class path_resolver
 
     protected function date_subfolder($timestamp)
     {
-        return trim(date($this->get_date_format(), $timestamp), '/') . '/';
+        $subfolder = $this->safe_date_path(date($this->get_date_format(), $timestamp));
+        if ($subfolder === null)
+        {
+            $subfolder = $this->safe_date_path(date(self::DEFAULT_DATE_FORMAT, $timestamp));
+        }
+
+        return $subfolder . '/';
+    }
+
+    /**
+     * Normalise a formatted date into a relative path, or null if the format produced something unsafe
+     * (absolute path, drive/stream prefix, null byte, empty or "."/".." segments).
+     */
+    protected function safe_date_path($formatted)
+    {
+        $formatted = trim(str_replace('\\', '/', (string) $formatted), '/');
+
+        if ($formatted === '' || strpos($formatted, ':') !== false || strpos($formatted, "\0") !== false)
+        {
+            return null;
+        }
+
+        foreach (explode('/', $formatted) as $part)
+        {
+            if ($part === '' || $part === '.' || $part === '..')
+            {
+                return null;
+            }
+        }
+
+        return $formatted;
     }
 
     protected function hash_subfolder($basename)

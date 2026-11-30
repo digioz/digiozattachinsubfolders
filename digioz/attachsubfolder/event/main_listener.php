@@ -117,10 +117,12 @@ class main_listener implements EventSubscriberInterface
                 continue;
             }
 
-            // Another row (e.g. a copied topic) still uses this file
+            // Another row still uses this file; copied-topic rows may store only the basename.
+            // The deleted rows are already gone from the table when this event fires.
             $sql = 'SELECT COUNT(attach_id) AS num_entries
                 FROM ' . ATTACHMENTS_TABLE . "
-                WHERE physical_filename = '" . $this->db->sql_escape($path) . "'";
+                WHERE physical_filename = '" . $this->db->sql_escape($path) . "'
+                    OR physical_filename = '" . $this->db->sql_escape(basename($path)) . "'";
             $result = $this->db->sql_query($sql);
             $num_entries = (int) $this->db->sql_fetchfield('num_entries');
             $this->db->sql_freeresult($result);
