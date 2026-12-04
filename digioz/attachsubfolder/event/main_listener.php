@@ -32,7 +32,7 @@ class main_listener implements EventSubscriberInterface
     public function on_submit_post_end($event)
     {
         $this->organize_attachments($event['data']);
-        $this->relink_post_attachments();
+        $this->relink_post_attachments($event['data']);
     }
 
     public function on_submit_pm_after($event)
@@ -217,24 +217,14 @@ class main_listener implements EventSubscriberInterface
      */
     private function organize_attachments($data)
     {
-        if (empty($data['attachment_data']) || !is_array($data['attachment_data'])) {
-            return;
-        }
-
-        $attach_ids = [];
-        foreach ($data['attachment_data'] as $attach_row) {
-            if (!empty($attach_row['attach_id'])) {
-                $attach_ids[] = (int) $attach_row['attach_id'];
-            }
-        }
-
+        $attach_ids = $this->get_attach_ids($data);
         if (!$attach_ids) {
             return;
         }
 
         $sql = 'SELECT attach_id, physical_filename, filetime
             FROM ' . ATTACHMENTS_TABLE . '
-            WHERE ' . $this->db->sql_in_set('attach_id', array_unique($attach_ids)) . '
+            WHERE ' . $this->db->sql_in_set('attach_id', $attach_ids) . '
                 AND is_orphan = 0';
         $result = $this->db->sql_query($sql);
         $rows = $this->db->sql_fetchrowset($result);
@@ -249,35 +239,46 @@ class main_listener implements EventSubscriberInterface
     }
 
     /**
-     * Re-attach post attachments that ended up without a post/topic id. Private message attachments
-     * (in_message = 1) always have topic_id = 0 and must not be touched.
+     * Make sure the attachments just submitted with this post point at it. Only this post's own rows are
+     * touched, using the ids phpBB passes to the event; older rows with a missing post/topic id are left as they are.
+     * Private message attachments (in_message = 1) always have topic_id = 0 and are excluded.
      */
-    private function relink_post_attachments()
+    private function relink_post_attachments($data)
     {
-        $sql = 'SELECT a.attach_id, a.poster_id, a.filetime
-            FROM ' . ATTACHMENTS_TABLE . ' a
-            WHERE (a.post_msg_id = 0 OR a.topic_id = 0) AND a.is_orphan = 0 AND a.in_message = 0';
-        $result = $this->db->sql_query($sql);
+        $post_id = (int) ($data['post_id'] ?? 0);
+        $topic_id = (int) ($data['topic_id'] ?? 0);
+        $attach_ids = $this->get_attach_ids($data);
 
-        while ($row = $this->db->sql_fetchrow($result)) {
-            $post_sql = 'SELECT post_id, topic_id
-                FROM ' . POSTS_TABLE . '
-                WHERE poster_id = ' . (int) $row['poster_id'] . '
-                AND ABS(post_time - ' . (int) $row['filetime'] . ') < 1800
-                ORDER BY ABS(post_time - ' . (int) $row['filetime'] . ') ASC';
-            $post_result = $this->db->sql_query_limit($post_sql, 1);
-            $post_row = $this->db->sql_fetchrow($post_result);
-            $this->db->sql_freeresult($post_result);
+        if ($post_id <= 0 || $topic_id <= 0 || !$attach_ids) {
+            return;
+        }
 
-            if ($post_row) {
-                $update_sql = 'UPDATE ' . ATTACHMENTS_TABLE . '
-                    SET post_msg_id = ' . (int) $post_row['post_id'] . ',
-                        topic_id = ' . (int) $post_row['topic_id'] . '
-                    WHERE attach_id = ' . (int) $row['attach_id'];
-                $this->db->sql_query($update_sql);
+        $sql = 'UPDATE ' . ATTACHMENTS_TABLE . '
+            SET post_msg_id = ' . $post_id . ', topic_id = ' . $topic_id . '
+            WHERE ' . $this->db->sql_in_set('attach_id', $attach_ids) . '
+                AND is_orphan = 0
+                AND in_message = 0
+                AND (post_msg_id = 0 OR topic_id = 0)
+                AND post_msg_id IN (0, ' . $post_id . ')';
+        $this->db->sql_query($sql);
+    }
+
+    /**
+     * @return int[] Unique attachment ids from the submitted attachment_data
+     */
+    private function get_attach_ids($data)
+    {
+        if (empty($data['attachment_data']) || !is_array($data['attachment_data'])) {
+            return [];
+        }
+
+        $attach_ids = [];
+        foreach ($data['attachment_data'] as $attach_row) {
+            if (!empty($attach_row['attach_id'])) {
+                $attach_ids[] = (int) $attach_row['attach_id'];
             }
         }
 
-        $this->db->sql_freeresult($result);
+        return array_values(array_unique($attach_ids));
     }
 }
