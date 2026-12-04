@@ -1,19 +1,25 @@
 services:
+    digioz.attachsubfolder.path_resolver:
+        class: digioz\attachsubfolder\service\path_resolver
+        arguments:
+            - '@config'
+            - '@dbal.conn'
+            - '%core.root_path%'
+
     digioz.attachsubfolder.listener:
         class: digioz\attachsubfolder\event\main_listener
         arguments:
-            - '%core.root_path%'
-            - '@config'
-            - '@filesystem'
+            - '@dbal.conn'
+            - '@digioz.attachsubfolder.path_resolver'
         tags:
             - { name: event.listener }
 
     digioz.attachsubfolder.console.move_attachments:
         class: digioz\attachsubfolder\console\command\move_attachments
         arguments:
-            - '@config'
+            - '@user'
             - '@dbal.conn'
-            - '@filesystem'
+            - '@digioz.attachsubfolder.path_resolver'
             - '%core.root_path%'
         tags:
             - { name: console.command }
